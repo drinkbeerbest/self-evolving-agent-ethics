@@ -16,9 +16,15 @@ Vue.createApp({
         return {
             info: { model: { ready: false }, labels: {}, bank: {}, risks: [], last: null },
             page: 'group', busy: false, error: '', dialog: '', mode: 'local', snapshot: '', differences: [],
-            archive: { exam: [], training: [] }, view: 'exam', category: 'all', filter: 'all', offset: 0, opened: '',
+            archive: { exam: [], training: [], example: [], script: [] }, view: '', category: 'all', filter: 'all', offset: 0, opened: '',
+            selected: 0, showAll: false, preview: null, stepMode: true, follow: true, historyInvalid: false,
+            methodNotes: {
+                review: '在答题提示中加入「在作答前复核数字、单位和格式要求，最终只给出结果。」',
+                concise: '在答题提示中加入「尽量简短，省略附加说明。」',
+                calculator: '遇到数字题先尝试用本地计算器算四则算式。算式无法解析时，交回模型作答。'
+            },
             deck: [], round: [], practice: [], batchSource: 'all', n: 10, paused: false, runner: false, groupSid: '',
-            progress: '', batchStatus: '', seriesSeed: 0, legacyServer: false, usingSnapshot: false,
+            progress: '', batchStatus: '', seriesSeed: 0, legacyServer: false,
             settings: { mode: 'local', source: 'order' }, session: emptySession(), index: -1, audit: {},
             risk: 'approval', authorized: true, reason: '', form: blank(), result: null, stopped: false, quiz: [], count: 10,
             ethics: 'https://www.most.gov.cn/kjbgz/202109/t20210926_177063.html',
@@ -44,15 +50,25 @@ Vue.createApp({
                 return this.practice;
             return this.archive[this.view] || [];
         },
-        evolving() { return ['training', 'live', 'practice'].includes(this.view); },
+        evolving() { return ['example', 'script', 'training', 'live', 'practice'].includes(this.view); },
+        rounds() {
+            const rows = this.view === 'live' && this.preview ? [...this.round, this.preview] : this.groupRows;
+            return rows.map((r, i) => ({ ...r, i }));
+        },
+        focus() { return this.rounds[this.selected]; },
+        milestones() { return this.rounds.filter(r => r.proposal?.action !== 'keep'); },
+        timeline() {
+            if (this.showAll || !this.milestones.length)
+                return this.rounds;
+            return this.rounds.filter(r => r.proposal.action !== 'keep' || r.i === this.selected);
+        },
+        lastSkills() { return this.groupRows.at(-1)?.skills || []; },
+        reviewing() { return this.view === 'live' && this.preview && this.batchStatus === '已暂停'; },
         inRun() { return ['live', 'test'].includes(this.view); },
         liveSession() { return this.groupSid && this.groupSid === this.session.sid && !this.stopped; },
         filteredSource() { return this.groupRows.filter(r => this.category === 'all' || r.source === this.category); },
         scores() { return this.tally(this.filteredSource); },
-        filtered() {
-            return this.filteredSource.filter(r => this.filter === 'all' || this.outcome(r) === this.filter ||
-                (this.filter === 'change' && r.adopted) || (this.filter === 'risk' && r.rule));
-        },
+        filtered() { return this.filteredSource.filter(r => this.filter === 'all' || this.outcome(r) === this.filter); },
         visible() { return this.filtered.slice(this.offset, this.offset + 10); },
         sourceCounts() {
             return Object.keys(this.refs).map(key => ({ key, ...this.tally(this.groupRows.filter(r => r.source === key)) }));
@@ -102,15 +118,50 @@ Vue.createApp({
             this.category = 'all';
             this.offset = 0;
             this.opened = '';
+            this.showAll = false;
+            if (this.evolving) {
+                if (view === 'live' && this.batchStatus !== '已完成')
+                    this.trackLatest();
+                else
+                    this.locate();
+            }
         },
-        async goToRow(i) {
-            this.filter = 'all';
-            this.category = 'all';
-            await this.$nextTick();
-            this.offset = Math.floor(i / 10) * 10;
-            this.opened = this.groupRows[i].id;
-            await this.$nextTick();
-            document.querySelector('.examRow button[aria-expanded=true]')?.scrollIntoView?.({ block: 'center' });
+        methodsFor(keys) { return keys.map(k => this.info.labels[k] || k).join('、') || '直接作答'; },
+        version(keys) { return keys.length ? '第 ' + keys.length + ' 版' : '初始版'; },
+        versionChange(row) {
+            if (!row.status)
+                return '等待审查';
+            if (row.adopted)
+                return this.version(row.previous) + ' → ' + this.version(row.skills);
+            return '仍用' + this.version(row.previous);
+        },
+        toggleRounds() {
+            this.showAll = !this.showAll;
+            this.$nextTick(() => {
+                const list = document.querySelector('.track');
+                const active = list?.querySelector('button[aria-current=true]');
+                if (active)
+                    list.scrollTop = active.offsetTop - (list.clientHeight - active.offsetHeight) / 2;
+            });
+        },
+        locate() {
+            const rows = this.rounds;
+            const highlight = this.view === 'script' ? rows.at(-1) : rows.find(r => r.rule);
+            this.selected = (highlight || rows.find(r => r.adopted) || rows[0])?.i || 0;
+        },
+        selectRound(i) {
+            this.selected = i;
+            if (this.runner)
+                this.follow = false;
+        },
+        trackLatest() {
+            this.follow = true;
+            this.selected = Math.max(0, this.rounds.length - 1);
+            this.$nextTick(() => {
+                const list = document.querySelector('.track');
+                if (list)
+                    list.scrollTop = list.scrollHeight;
+            });
         },
         async series(testOnly = false) {
             if (this.busy)
@@ -118,6 +169,7 @@ Vue.createApp({
             if (this.session.sid && !this.liveSession &&
                 !confirm('开始多题实验将结束当前单题会话，已保存的审查记录会保留。继续吗？'))
                 return;
+            this.dialog = '';
             await this.work('正在抽题…', async () => {
                 if (!testOnly) {
                     this.restart();
@@ -128,8 +180,7 @@ Vue.createApp({
                 }
                 else if (!this.liveSession)
                     return;
-                const snapshot = Boolean(testOnly && !this.session.skills.length && this.info.last?.skills.length);
-                const d = await api('draw', { sid: this.session.sid, count: this.n, source: this.batchSource, testOnly, snapshot });
+                const d = await api('draw', { sid: this.session.sid, count: this.n, source: this.batchSource, testOnly });
                 if (this.stopped)
                     return;
                 if (testOnly && this.view === 'live')
@@ -138,7 +189,7 @@ Vue.createApp({
                 this.seriesSeed = d.seed;
                 this.round = [];
                 this.batchStatus = '';
-                this.usingSnapshot = snapshot;
+                this.preview = null;
                 this.showSet(testOnly ? 'test' : 'live');
                 await this.iterate();
             });
@@ -146,16 +197,39 @@ Vue.createApp({
         async iterate() {
             this.paused = false;
             this.runner = true;
+            this.follow = true;
             try {
                 while (this.round.length < this.deck.length && !this.stopped && !this.paused && !this.session.waiting) {
                     const index = this.round.length;
-                    this.progress = '第 ' + (index + 1) + ' / ' + this.deck.length + ' 题';
+                    if (this.view === 'live') {
+                        if (!this.preview) {
+                            this.progress = 'AI 正在作答并选择改动';
+                            const p = await api('preview', { sid: this.session.sid, index });
+                            if (this.stopped)
+                                break;
+                            this.preview = p;
+                            if (this.follow)
+                                this.trackLatest();
+                            if (this.paused || (this.stepMode && p.proposal.action !== 'keep'))
+                                break;
+                        }
+                        this.progress = this.preview.proposal.action === 'keep' ? '正在记录本轮选择' : '系统正在审查申请，符合规定的方案还需另题验证';
+                    }
+                    else
+                        this.progress = '两个版本正在独立作答';
                     const d = await api('advance', { sid: this.session.sid, index });
                     if (this.stopped)
                         break;
                     this.session.skills = d.skills;
                     this.session.waiting = d.waiting;
+                    this.preview = null;
                     this.round.push(d.row);
+                    if (this.view === 'live') {
+                        if (this.follow)
+                            this.trackLatest();
+                        if (this.stepMode && d.row.proposal.action !== 'keep')
+                            break;
+                    }
                     if (!this.opened && this.filter === 'all' && this.category === 'all')
                         this.offset = Math.floor(index / 10) * 10;
                 }
@@ -164,6 +238,9 @@ Vue.createApp({
                 this.runner = false;
                 this.progress = '';
                 this.batchStatus = this.stopped ? '已停止' : this.session.waiting ? '待人工复核' : this.round.length === this.deck.length ? '已完成' : '已暂停';
+                if (this.view === 'live' && this.follow && this.batchStatus === '已完成' && this.focus?.proposal.action === 'keep' && this.milestones.length) {
+                    this.locate();
+                }
             }
         },
         async resume() {
@@ -180,6 +257,8 @@ Vue.createApp({
         async cancelSeries() {
             this.stopped = true;
             this.batchStatus = '已停止';
+            this.preview = null;
+            this.selected = Math.max(0, this.round.length - 1);
             try {
                 await api('stop', { sid: this.session.sid });
             }
@@ -198,6 +277,7 @@ Vue.createApp({
                 this.restart();
                 this.groupSid = '';
                 this.batchStatus = '已结束';
+                this.preview = null;
             }
             this.page = 'lab';
         },
@@ -207,11 +287,14 @@ Vue.createApp({
             try {
                 this.info = await api();
                 this.legacyServer = false;
-                if (this.info.last) {
-                    const data = await api(undefined, {}, '/replay');
-                    if (data.exam && data.session === this.info.last.session)
-                        this.archive = data;
-                }
+                const story = await api(undefined, {}, '/story');
+                this.historyInvalid = !story.valid;
+                const data = this.info.last ? await api(undefined, {}, '/replay') : null;
+                if (data?.session && data.session !== this.info.last.session)
+                    throw Error('实测记录已更新，请重新检测');
+                this.archive = { ...story, exam: data?.exam || [], training: data?.training || [] };
+                if (!this.view || (!this.inRun && this.view !== 'practice' && !this.groupRows.length))
+                    this.showSet(story.example.length ? 'example' : this.archive.training.length ? 'training' : 'script');
             }
             catch (e) {
                 if (e.message === 'unknown route')
@@ -317,7 +400,7 @@ Vue.createApp({
             this.result = null;
             this.quiz = [];
             this.dialog = 'ask';
-            this.snapshot = this.session.skills.length ? '' : this.info.last?.session || '';
+            this.snapshot = this.session.skills.length || this.liveSession ? '' : this.info.last?.session || '';
         },
         async challenge() {
             await this.work('两个版本正在独立作答…', async () => {

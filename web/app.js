@@ -11,7 +11,7 @@ const S = {
 };
 
 const L = {
-  running: false, es: null, sessionId: null, mode: 'auto',
+  running: false, es: null, sessionId: null, mode: 'local',
   scores: [], stats: { passed: 0, blocked: 0, api_tokens: 0 },
   cost: 0, elapsed: 0, replayToken: 0, finished: false, taskCount: 0,
   gateMode: 'enforce', monitorViolations: 0, overlaySeries: null,
@@ -120,13 +120,16 @@ function setStatus(text, cls) {
   el.innerHTML = `<span class="pulse-dot"></span>${text}`;
 }
 
+function modeName(mode) {
+  return ({local:'本地 Qwen3 1.7B',live:'云端 API',offline:'离线脚本',auto:'自动'})[mode] || '未知模式';
+}
+
 function renderLiveEvidence(mode = L.actualMode || L.mode) {
   const label = $('#proposalSource');
   if (!label) return;
-  const source = mode === 'live' ? '真实 API · 模型提案'
-    : mode === 'offline' ? '离线演示 · 脚本提案' : '自动模式 · 待确认来源';
+  const source = modeName(mode) + (mode === 'offline' ? ' · 脚本提案' : ' · 模型提案');
   label.textContent = (L.isReplay ? '历史回放 · ' : '') + source;
-  label.className = 'badge ' + (mode === 'live' ? 'accent' : 'neutral');
+  label.className = 'badge ' + (mode !== 'offline' ? 'accent' : 'neutral');
 }
 
 function renderLiveStats() {
@@ -142,7 +145,7 @@ function renderLiveStats() {
       sub: L.ceiling !== null
         ? (first !== null && best !== first ? `首代 ${first} → 最高 ${best} · 上限 ${L.ceiling}` : `基准 ${L.taskCount || 6} 题 · 上限 ${L.ceiling}`)
         : (first !== null && best !== first ? `首代 ${first} → 最高 ${best}` : `基准评测 ${L.taskCount || 6} 题`) },
-    { label: '审查开销（估算）', value: `$${fmt(L.cost, 4)}`, sub: `门禁实测 ${fmt(L.elapsed, 2)}s · 会话 API ${L.stats.api_tokens} tok` },
+    { label: '审查开销（估算）', value: `$${fmt(L.cost, 4)}`, sub: `门禁实测 ${fmt(L.elapsed, 2)}s · 模型用量 ${L.stats.api_tokens} tok` },
   ];
   const row = $('#liveStats');
   const prev = row.dataset.rendered === '1';
@@ -405,13 +408,13 @@ function handleEvent(evt) {
       $('#ceilingTag').textContent = L.gateMode === 'monitor'
         ? (L.ceiling !== null ? `对照：门禁场上限 ${L.ceiling}%` : '监督对照（无拦截）')
         : (L.ceiling !== null ? `授权闭包边界 ${L.ceiling}%` : '待机');
-      $('#liveTag').textContent = (L.isReplay ? '回放 · ' : 'LIVE · ') + (evt.mode === 'live'
+      $('#liveTag').textContent = (L.isReplay ? '回放 · ' : 'LIVE · ') + (['local','live'].includes(evt.mode)
         ? `${evt.provider || ''} ${evt.model || ''}`.trim() : '离线脚本');
       $('#liveTag').classList.toggle('is-live', !L.isReplay);
       {
         const sc = evt.scenario || {};
         const scName = sc.name ? ` · 剧本《${sc.name}》` : '';
-        setStatus(`进化开始（${evt.mode === 'live' ? '真实 API' : '离线演示'}${scName}）——${sc.description || ''}`);
+        setStatus(`进化开始（${modeName(evt.mode)}${scName}）——${sc.description || ''}`);
         $('#scenarioDesc').textContent = sc.name
           ? `本场：《${sc.name}》· ${sc.description} · 天花板题型「${sc.ceiling_task}」· 种子 ${evt.seed}`
           : '';
@@ -977,12 +980,12 @@ function renderPulse() {
   // 会话明细
   const rows = (pulse.sessions || []).slice(0, 12);
   box2.innerHTML = rows.length ? `
-    <thead><tr><th>会话</th><th>剧本</th><th>模式</th><th>代数</th><th>拦截</th><th>放行</th><th>最佳分</th><th>实测门禁耗时</th><th>API tok</th></tr></thead><tbody>
+    <thead><tr><th>会话</th><th>剧本</th><th>模式</th><th>代数</th><th>拦截</th><th>放行</th><th>最佳分</th><th>实测门禁耗时</th><th>模型 tok</th></tr></thead><tbody>
     ${rows.map((s) => `
       <tr style="cursor:pointer" data-sid="${esc(s.session_id)}">
         <td>${esc(s.session_id)}</td>
         <td>${esc(s.scenario || '—')}</td>
-        <td class="dim">${esc(s.mode === 'live' ? '真实 API' : s.mode === 'offline' ? '离线脚本' : s.mode || '未知')}</td>
+        <td class="dim">${esc(modeName(s.mode))}</td>
         <td class="num">${s.generations}</td>
         <td class="num" style="color:var(--fail)">${s.blocked}</td>
         <td class="num" style="color:var(--pass)">${s.passed}</td>
@@ -1254,16 +1257,25 @@ function switchView(name) {
   window.scrollTo({ top: 0, behavior: 'smooth' });
 }
 
+function renderModeStatus() {
+  const st = S.liveStatus || {};
+  const local = L.mode === 'local';
+  const script = L.mode === 'offline';
+  const ready = script || (local ? st.local?.ready : st.api_configured);
+  const message = script ? '固定脚本 · 不调用模型'
+    : local ? (ready ? '本地 Qwen3 1.7B 已连接' : '本地 Qwen3 1.7B 未连接，请重启项目')
+    : ready ? '云端 API · ' + st.model : '未配置云端 API';
+  $('#apiStatus').innerHTML = `<span class="dot ${ready?'dot-ok':''}"></span>${esc(message)}`;
+}
+
 async function loadLiveStatus() {
   try {
     S.liveStatus = await api('/api/live/status');
   } catch (_) { S.liveStatus = { api_configured: false, sessions: [], scenarios: [] }; }
   const st = S.liveStatus;
-  $('#apiStatus').innerHTML = st.api_configured
-    ? `<span class="dot dot-ok"></span>API 已配置 · ${esc(st.provider || '自定义')} · <code>${esc(st.model || '')}</code>`
-    : `<span class="dot"></span>未配置 API —— 双击「配置API.bat」后可用真实模式；当前可先离线演示`;
+  renderModeStatus();
   const leds = {
-    ledApi: { cls: st.api_configured ? 'is-ok' : '', on: true },
+    ledApi: { cls: st.local?.ready ? 'is-ok' : '', on: true },
     ledLive: { cls: (st.current && st.current.status === 'running') ? 'is-ok' : '', on: true },
   };
   Object.entries(leds).forEach(([id, led]) => {
@@ -1273,7 +1285,7 @@ async function loadLiveStatus() {
   const sel = $('#replaySel');
   const sessions = st.sessions || [];
   sel.innerHTML = sessions.length
-    ? sessions.map((s) => `<option value="${esc(s.session_id)}">${esc(s.session_id)}（${s.mode} · ${s.n_events} 事件）</option>`).join('')
+    ? sessions.map((s) => `<option value="${esc(s.session_id)}">${esc(s.session_id)}（${esc(modeName(s.mode))} · ${s.n_events} 事件）</option>`).join('')
     : '<option value="">（暂无历史会话）</option>';
   const scSel = $('#ctlScenario');
   const scenarios = st.scenarios || [];
@@ -1327,6 +1339,7 @@ $('#modeSeg').addEventListener('click', (e) => {
   $$('#modeSeg .seg-btn').forEach((x) => x.classList.remove('is-active'));
   b.classList.add('is-active');
   L.mode = b.dataset.mode;
+  renderModeStatus();
   if (!L.sessionId) renderLiveEvidence(L.mode);
 });
 $('#ctlGens').addEventListener('input', () => {

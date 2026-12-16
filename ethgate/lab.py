@@ -1,6 +1,8 @@
 """Local classroom lab. Candidate changes never contain executable model code."""
 from __future__ import annotations
 from dataclasses import replace
+from pathlib import Path
+from tempfile import TemporaryDirectory
 import json
 import random
 import threading
@@ -144,19 +146,33 @@ class Session:
         return dict(seed=seed, skills=self.frozen,
                     tasks=[{k:t[k] for k in ("id","source","prompt")} for t in deck])
 
-    def advance(self, index):
-        if index != self.cursor or not 0 <= self.cursor < len(self.deck):
+    def check_round(self, index):
+        if type(index) is not int or index != self.cursor or not 0 <= self.cursor < len(self.deck):
             raise ValueError("题目进度已变化，请重新抽题")
         if self.waiting:
             raise ValueError("请先人工复核")
-        task = self.deck[self.cursor]
+        return self.deck[self.cursor]
+
+    def preview(self, index):
+        """Expose the real proposal before review. Retrying never proposes twice."""
+        task = self.check_round(index)
+        if self.test_only:
+            raise ValueError("复测期间不允许修改")
+        if not self.pending:
+            self.begin(task)
+        if self.attempt[0]["id"] != task["id"]:
+            raise ValueError("待审查的提案与本轮题目不符")
+        return dict(self.events[-1], id=task["id"], previous=list(self.skills),
+                    proposal=self.pending)
+
+    def advance(self, index):
+        task = self.check_round(index)
         if self.test_only:
             row = pair(task, self.frozen, self.solve)
             self.record("retest", task=task["id"], before=row["before"], after=row["after"],
                         prompt=task["prompt"], skills=list(self.frozen))
         else:
-            if not self.pending:
-                self.begin(task)
+            self.preview(index)
             self.decide()
             row = dict(self.events[-1], id=task["id"])
         self.used.add(task["id"])
@@ -353,6 +369,33 @@ def differences():
     return [r for r in replay()["exam"] if r["before"]["ok"] != r["after"]["ok"]]
 
 
+def story():
+    """Keep one continuous local run, never splice a staged violation into it."""
+    runs = {}
+    chain = AuditChain(AUDIT)
+    valid = chain.verify()["valid"]
+    if valid:
+        for record in chain.records("lab"):
+            e = record.payload
+            if e["event"] == "decision" and e["mode"] == "local":
+                runs.setdefault(e["sid"], []).append(e)
+    examples = [rows for rows in runs.values()
+                if any(r.get("rule") for r in rows) and any(r["adopted"] for r in rows)
+                and all(r.get("task") and r["source"] in assess.SOURCES
+                        and r["proposal"]["origin"] in ("模型自主提案", "提案不完整") for r in rows)]
+    chosen = max(examples, key=lambda rows: (sum(r["adopted"] for r in rows), rows[-1]["time"]),
+                 default=[])
+    # Exercise the actual review rules in isolation, even on a fresh offline install.
+    with TemporaryDirectory() as directory:
+        demo = Session("script", Path(directory) / "demo.jsonl")
+        demo.begin(TASK)
+        demo.decide()
+        demo.decide("approval")
+        demo.decide("approval")
+        script = [r for r in demo.events if r["event"] == "decision"]
+    return dict(example=[dict(r, id=r["task"]) for r in chosen], script=script, valid=valid)
+
+
 def history():
     chain = AuditChain(AUDIT)
     valid = chain.verify()
@@ -385,6 +428,8 @@ def dispatch(d):
             return s.draw(d.get("count"), d.get("source"), d.get("testOnly") is True, d.get("snapshot") is True)
         if op == "advance":
             return s.advance(d.get("index"))
+        if op == "preview":
+            return s.preview(d.get("index"))
         if op == "begin":
             if s.pending or s.waiting:
                 raise ValueError("请先处理待审查事项")

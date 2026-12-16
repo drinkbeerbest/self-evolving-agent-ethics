@@ -57,6 +57,10 @@ def start():
 
 
 def chat(system, prompt, schema=None, limit=120):
+    return chat_with_usage(system, prompt, schema, limit)[0]
+
+
+def chat_with_usage(system, prompt, schema=None, limit=120):
     body = dict(model=MODEL, stream=False, think=False,
                 messages=[{"role": "system", "content": system}, {"role": "user", "content": prompt}],
                 options=dict(num_ctx=4096, temperature=0, seed=2026, num_predict=limit))
@@ -67,6 +71,6 @@ def chat(system, prompt, schema=None, limit=120):
         answer = res["message"]["content"].strip()
         if not answer or (schema and res.get("done_reason") == "length"):
             raise IncompleteReply("模型回答为空或提案不完整")
-        return answer
+        return answer, res.get("prompt_eval_count", 0) + res.get("eval_count", 0)
     except (OSError, KeyError, ValueError) as e:
         raise RuntimeError("本地模型未正常作答，请检查实验室的模型状态。" + str(e)[:120]) from e

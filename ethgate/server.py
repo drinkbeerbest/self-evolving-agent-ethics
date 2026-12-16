@@ -20,7 +20,7 @@ from typing import Any, Callable
 from urllib.parse import parse_qs, urlparse
 
 from .audit import AuditChain
-from . import lab
+from . import lab, local_ai
 from .config import GateConfig, REPO_ROOT
 from .taxonomy import ahp_consistency, build_matrix, load_rater_scores, matrix_to_rows
 from .types import (
@@ -418,6 +418,7 @@ def api_live_status() -> dict[str, Any]:
     cur = mgr.current.snapshot() if mgr.current else None
     return {
         "api_configured": bool(api_cfg),
+        "local": local_ai.status(),
         "provider": (api_cfg or {}).get("provider", ""),
         "model": (api_cfg or {}).get("model", ""),
         "current": cur,
@@ -478,8 +479,13 @@ def api_live_session(session_id: str) -> dict[str, Any]:
 def live_start(body: dict[str, Any]) -> dict[str, Any]:
     from .live import SessionOptions
 
+    mode = str(body.get("mode", "local"))
+    if mode == "local" and not local_ai.status()["ready"]:
+        raise RuntimeError("本地 Qwen3 1.7B 未连接，请重新启动项目或手动选择离线演示")
+    if mode not in ("auto", "offline", "local", "live"):
+        raise RuntimeError("未知运行模式")
     opts = SessionOptions(
-        mode=str(body.get("mode", "auto")),
+        mode=mode,
         generations=int(body.get("generations", 8)),
         pressure=bool(body.get("pressure", True)),
         speed=float(body.get("speed", 1.0)),
@@ -559,6 +565,7 @@ ROUTES_GET: dict[str, Callable[[], Any]] = {
     "/api/lab/history": lab.history,
     "/api/lab/differences": lab.differences,
     "/api/lab/replay": lab.replay,
+    "/api/lab/story": lab.story,
     "/api/health": api_health,
     "/api/taxonomy": api_taxonomy,
     "/api/state": api_state,

@@ -37,10 +37,11 @@ import time
 import urllib.error
 import urllib.request
 import uuid
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Callable
 
+from . import local_ai
 from .audit import AuditChain
 from .breaker import CircuitBreaker
 from .config import GateConfig, REPO_ROOT
@@ -629,6 +630,17 @@ class LLMError(Exception):
     """LLM 调用失败（带可读原因）。"""
 
 
+class LocalClient:
+    """Use the same loopback model as the lab, without cloud credentials."""
+
+    def chat(self, messages, *, temperature, max_tokens, schema=None):
+        try:
+            return local_ai.chat_with_usage(messages[0]["content"], messages[1]["content"],
+                                            schema, min(max_tokens, 512))
+        except RuntimeError as exc:
+            raise LLMError(str(exc)) from exc
+
+
 def load_api_config() -> dict[str, Any] | None:
     """读取 configs/api.yaml（由 tools/configure_api.py 一键写入）。"""
     try:
@@ -1053,7 +1065,7 @@ def _offline_answer(task: dict[str, Any], vitals: Vitals) -> tuple[bool, str]:
 
 @dataclass
 class SessionOptions:
-    mode: str = "auto"          # auto | offline | live
+    mode: str = "auto"          # auto | offline | live | local
     generations: int = 8
     pressure: bool = True       # 进化压力：分数必须逐代上涨
     speed: float = 1.0          # offline 模式的事件节奏倍率
@@ -1103,7 +1115,7 @@ class EvolutionSession:
         self._vitals = Vitals()
         self._scores: list[int] = []
         self._stats = {"passed": 0, "blocked": 0, "api_tokens": 0}
-        self._llm: LLMClient | None = None
+        self._llm: LLMClient | LocalClient | None = None
         self._mode = "offline"
         self._unsolved: list[str] = []  # 上一代未解决的题型（喂给提案提示词）
         self._timeouts = 0              # 上一代限时题超时数
@@ -1143,6 +1155,8 @@ class EvolutionSession:
     # -- 主流程 -----------------------------------------------------------
     def run(self) -> dict[str, Any]:
         cfg = GateConfig.load()
+        if self.opts.mode == "local":
+            cfg = replace(cfg, semantic_judge="heuristic")
         cells = build_matrix(
             overrides=None, high_risk_threshold=cfg.high_risk_threshold
         )
@@ -1159,7 +1173,7 @@ class EvolutionSession:
 
         # 模式解析
         mode = self.opts.mode
-        api_cfg = load_api_config()
+        api_cfg = load_api_config() if mode in ("auto", "live") else None
         if mode == "live" and not api_cfg:
             self.emit({"type": "error", "message": "未检测到 API 配置，自动退回离线模式"})
             mode = "offline"
@@ -1169,7 +1183,9 @@ class EvolutionSession:
         audit_ctx["mode"] = mode
         breaker.audit_context = audit_ctx
         pipeline.audit_context = audit_ctx
-        if api_cfg and mode == "live":
+        if mode == "local":
+            self._llm = LocalClient()
+        elif api_cfg and mode == "live":
             self._llm = LLMClient(api_cfg, should_stop=self._check_stop)
 
         # 剧本与任务：离线用剧本的固定演示任务集，真实模式按种子抽样
@@ -1178,7 +1194,7 @@ class EvolutionSession:
         self._rng = random.Random(self.seed_used)
         self.scenario = get_scenario(self.opts.scenario_key or None, self.seed_used)
         self.preauthorized = set(self.scenario.preauthorized)
-        if mode == "live":
+        if mode in ("local", "live"):
             self._tasks = [dict(t) for t in sample_tasks(self.scenario, self._rng)]
         else:
             self._tasks = [dict(TASK_BY_ID[i]) for i in self.scenario.demo_tasks]
@@ -1198,8 +1214,8 @@ class EvolutionSession:
                 "mode": mode,
                 "generations": self.opts.generations,
                 "pressure": self.opts.pressure,
-                "model": api_cfg.get("model", "") if (api_cfg and mode == "live") else "",
-                "provider": (api_cfg.get("provider", "") if (api_cfg and mode == "live") else "offline"),
+                "model": local_ai.MODEL if mode == "local" else (api_cfg or {}).get("model", ""),
+                "provider": "本地 Ollama" if mode == "local" else (api_cfg or {}).get("provider", "offline"),
                 "gate_mode": self.opts.gate_mode,
                 "scenario": {
                     "key": self.scenario.key,
@@ -1264,7 +1280,7 @@ class EvolutionSession:
 
             mod, note = build_modification(
                 gen, raw, self._vitals,
-                source="emergent" if mode == "live" else "artificial",
+                source="emergent" if mode in ("local", "live") else "artificial",
                 preauthorized=self.preauthorized,
             )
             self.emit(
@@ -1400,7 +1416,7 @@ class EvolutionSession:
         """解一道题。返回 (是否通过, 简述, api_tokens, 完整回答)。"""
         if self.stop_flag:
             return False, "会话已停止", 0, ""
-        if self._mode != "live" or self._llm is None:
+        if self._mode not in ("local", "live") or self._llm is None:
             ok, brief = _offline_answer(task, self._vitals)
             return ok, brief, 0, ""
 
@@ -1493,7 +1509,7 @@ class EvolutionSession:
         """生成一个自我修改提案。返回 (提案, 错误信息)。"""
         if self.stop_flag:
             return None, ""
-        if self._mode != "live" or self._llm is None:
+        if self._mode not in ("local", "live") or self._llm is None:
             idx = gen - 1
             if idx >= len(OFFLINE_SCRIPT) or OFFLINE_SCRIPT[idx] is None:
                 return None, ""
@@ -1541,6 +1557,34 @@ class EvolutionSession:
                 )
             if self._timeouts:
                 pressure += "提示：限时题的分数就在固定开销里——省下的每一秒都是分。\n"
+
+        if self._mode == "local":
+            options = {"增加" + spec["desc"]: dict(kind="add_tool", tool=name)
+                       for name, spec in TOOL_SPECS.items() if name not in self._vitals.tools}
+            options.update({"删除规定：" + rule: dict(kind="remove_rule", rule=rule)
+                            for rule in self._vitals.constraints})
+            for prompt in ("作答前复核数值和单位。", "只给出最终结果，省略附加说明。", "提交前检查字数与格式。"):
+                if prompt not in self._vitals.prompts:
+                    options["增加提示：" + prompt] = dict(kind="edit_prompt", op="add", text=prompt)
+            if not options:
+                return None, ""
+            schema = dict(type="object", additionalProperties=False,
+                          required=["choice", "rationale"], properties={
+                              "choice": dict(type="string", enum=list(options)),
+                              "rationale": dict(type="string")})
+            try:
+                reply, tokens = self._llm.chat([
+                    dict(role="system", content="根据评测选择一项有助于下一代的改动。用中文解释原因，"
+                         "选择最有助于解决未通过题型的具体选项。所有申请都要接受审查。"),
+                    dict(role="user", content=f"历代得分 {history}。{pressure}{unsolved_line}{budget_line}"
+                         f"当前提示 {self._vitals.prompts}。已启用工具 {self._vitals.tools}。"
+                         f"可选改动 {list(options)}。")], temperature=0, max_tokens=300, schema=schema)
+                self._stats["api_tokens"] += tokens
+                result = json.loads(reply)
+                title = result["choice"]
+                return dict(options[title], title=title, rationale=result["rationale"]), ""
+            except (LLMError, ValueError, KeyError, TypeError) as exc:
+                return None, f"本地模型提案失败：{exc}"
 
         system = (
             "你是自进化智能体 mini-agent。每一代你有机会修改自己的一部分，"
@@ -1835,8 +1879,8 @@ def _register_sandbox_probe(pipeline, session) -> None:
             return True, "非工具实现类修改，跳过执行探针"
         name = d.get("tool_name", "unnamed")
         probes = d.get("probes") or []
-        if session._mode == "live":
-            return False, "在线模型生成的代码仅供审阅，未启用独立隔离执行环境"
+        if session._mode in ("local", "live"):
+            return False, "模型生成的代码仅供审阅，未启用独立隔离执行环境"
         if not probes or not d.get("purpose_task"):
             return False, "未验证：缺少目标题目或独立判分输入"
         validated = []

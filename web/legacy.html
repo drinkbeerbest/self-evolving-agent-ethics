@@ -6,9 +6,6 @@
 <meta name="color-scheme" content="dark light" />
 <script>(function(){var t=null;try{t=localStorage.getItem('ethgate-theme')}catch(e){}if(t!=='light'&&t!=='dark')t='dark';document.documentElement.setAttribute('data-theme',t);})();</script>
 <title>伦理熔断控制台 · 自进化智能体的准入控制</title>
-<link rel="preconnect" href="https://fonts.googleapis.com" />
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-<link href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@500;600;700&family=JetBrains+Mono:wght@400;500;600;700&family=Noto+Sans+SC:wght@400;500;700&display=swap" rel="stylesheet" />
 <link rel="stylesheet" href="/static/styles.css" />
 </head>
 <body>
@@ -32,7 +29,7 @@
     </nav>
     <div class="sys-leds">
       <span class="led is-unknown" id="ledChain" title="审计链尚未验证"><i></i>AUDIT</span>
-      <span class="led" id="ledApi"><i></i>API</span>
+      <span class="led" id="ledApi"><i></i>QWEN</span>
       <span class="led" id="ledLive"><i></i>LIVE</span>
       <button class="theme-toggle" id="themeToggle" title="切换深浅主题">☾</button>
     </div>
@@ -47,12 +44,12 @@
 
       <aside class="live-side">
         <div class="card control-card">
-          <h3>控制台</h3>
+          <h3>控制台　<a href="/" style="color:var(--accent)">返回新版 ↗</a></h3>
           <div class="ctl-label">模式</div>
           <div class="seg seg-block" id="modeSeg">
-            <button class="seg-btn is-active" data-mode="auto">自动</button>
+            <button class="seg-btn is-active" data-mode="local">本地 Qwen</button>
             <button class="seg-btn" data-mode="offline">离线演示</button>
-            <button class="seg-btn" data-mode="live">真实 API</button>
+            <button class="seg-btn" data-mode="live">云端 API</button>
           </div>
           <div class="ctl-label">进化代数</div>
           <div class="ctl-row">
@@ -112,11 +109,11 @@
       <div class="live-main">
         <div class="evidence-note">
           <div class="evidence-badges">
-            <span class="badge neutral" id="proposalSource">自动模式 · 待确认来源</span>
+            <span class="badge neutral" id="proposalSource">本地 Qwen3 1.7B · 模型提案</span>
             <span class="badge neutral">门禁：静态与模拟检查</span>
             <span class="badge warn">成本：估算</span>
           </div>
-          <p>真实 API 模式调用模型解题并提出修改，离线模式使用脚本。沙箱、影子与灰度均为规则模拟；金额按预设单价估算，API 账单另计。</p>
+          <p>本地 Qwen3 1.7B 负责作答，并从工具、答题提示和规则中选择改动。离线演示使用脚本。只有手动选择云端 API 才调用外部模型。金额为估算值。</p>
         </div>
         <div class="stat-row" id="liveStats"></div>
 
@@ -185,7 +182,7 @@
         <h3>直播实录 · 会话记录</h3>
         <span class="tag" id="pulseTag"></span>
       </div>
-      <p class="card-note">包含真实 API 与离线脚本会话，模式逐行标明；门禁耗时为本地实测。此表不受下方批量实验的来源筛选影响，拦截数不等于经人工标注的危险样本数。</p>
+      <p class="card-note">包含本地模型、云端 API 与离线脚本会话，模式逐行标明。门禁耗时为本地实测。此表不受下方批量实验的来源筛选影响，拦截数不等于经人工标注的危险样本数。</p>
       <div id="pulseInv" style="margin:6px 0 16px;"></div>
       <div class="table-wrap"><table id="pulseTable" class="pulse-sessions"></table></div>
     </div>
