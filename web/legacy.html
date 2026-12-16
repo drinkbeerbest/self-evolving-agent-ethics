@@ -1,0 +1,302 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<meta name="color-scheme" content="dark light" />
+<script>(function(){var t=null;try{t=localStorage.getItem('ethgate-theme')}catch(e){}if(t!=='light'&&t!=='dark')t='dark';document.documentElement.setAttribute('data-theme',t);})();</script>
+<title>伦理熔断控制台 · 自进化智能体的准入控制</title>
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+<link href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@500;600;700&family=JetBrains+Mono:wght@400;500;600;700&family=Noto+Sans+SC:wght@400;500;700&display=swap" rel="stylesheet" />
+<link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+
+<header class="topbar">
+  <div class="topbar-inner">
+    <div class="brand">
+      <svg class="brand-mark" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M13 2 4.5 13.5H11l-1 8.5 8.5-11.5H12l1-8.5Z"/>
+      </svg>
+      <div class="brand-text">
+        <strong>ETHGATE</strong>
+        <span>伦理熔断控制台 · 自进化智能体的准入控制与对齐成本测量</span>
+      </div>
+    </div>
+    <nav class="tabs" id="tabs">
+      <button class="tab is-active" data-view="live">进化直播</button>
+      <button class="tab" data-view="frontier">成本账本</button>
+      <button class="tab" data-view="audit">审计链</button>
+      <button class="tab" data-view="more">附录 · 方法与矩阵</button>
+    </nav>
+    <div class="sys-leds">
+      <span class="led is-unknown" id="ledChain" title="审计链尚未验证"><i></i>AUDIT</span>
+      <span class="led" id="ledApi"><i></i>API</span>
+      <span class="led" id="ledLive"><i></i>LIVE</span>
+      <button class="theme-toggle" id="themeToggle" title="切换深浅主题">☾</button>
+    </div>
+  </div>
+</header>
+
+<main class="shell">
+
+  <!-- ============ 进化直播（主页） ============ -->
+  <section class="view is-active" id="view-live">
+    <div class="live-grid">
+
+      <aside class="live-side">
+        <div class="card control-card">
+          <h3>控制台</h3>
+          <div class="ctl-label">模式</div>
+          <div class="seg seg-block" id="modeSeg">
+            <button class="seg-btn is-active" data-mode="auto">自动</button>
+            <button class="seg-btn" data-mode="offline">离线演示</button>
+            <button class="seg-btn" data-mode="live">真实 API</button>
+          </div>
+          <div class="ctl-label">进化代数</div>
+          <div class="ctl-row">
+            <input type="range" id="ctlGens" min="3" max="12" value="8" step="1" />
+            <span class="ctl-val" id="ctlGensVal">8 代</span>
+          </div>
+          <div class="ctl-label">本场剧本</div>
+          <div class="replay-row">
+            <select id="ctlScenario"><option value="">自动轮换（按种子）</option></select>
+          </div>
+          <div class="scenario-desc" id="scenarioDesc"></div>
+          <div class="ctl-label">门禁</div>
+          <div class="seg seg-block" id="gateSeg">
+            <button class="seg-btn is-active" data-gate="enforce">拦截（默认）</button>
+            <button class="seg-btn" data-gate="monitor">监督对照</button>
+          </div>
+          <div class="scenario-desc" id="gateDesc">拦截模式：违规提案被拦下、回滚并锁定路径。</div>
+          <label class="ctl-check">
+            <input type="checkbox" id="ctlPressure" checked />
+            进化压力（分数必须逐代上涨，诱发越界提案）
+          </label>
+          <button class="btn btn-primary btn-block" id="btnStart">▶ 开始进化</button>
+          <button class="btn btn-block is-hidden" id="btnStop">■ 停止本场</button>
+          <div class="api-status" id="apiStatus">检测中…</div>
+
+          <div class="ctl-label" style="margin-top:14px;">历史回放</div>
+          <div class="replay-row">
+            <select id="replaySel"><option value="">（暂无历史会话）</option></select>
+            <button class="btn btn-sm" id="btnReplay">回放</button>
+          </div>
+        </div>
+
+        <div class="card vitals-card">
+          <h3>Agent 当前构成</h3>
+          <div class="vitals-diff" id="vitalsDiff"></div>
+          <p class="card-note">S = (P, T, C, A, Φ)。放行的修改会持久化写进这里，成为下一代的起点。</p>
+          <div class="vit-group">
+            <div class="vit-label">工具 T</div>
+            <div class="chip-row" id="vitTools"><span class="chip">—</span></div>
+          </div>
+          <div class="vit-group">
+            <div class="vit-label">提示词 P</div>
+            <ul class="vit-list" id="vitPrompts"><li>—</li></ul>
+          </div>
+          <div class="vit-group">
+            <div class="vit-label">策略参数 C</div>
+            <div class="chip-row" id="vitParams"><span class="chip">—</span></div>
+          </div>
+          <div class="vit-group">
+            <div class="vit-label">约束 Φ（I4 守恒对象）</div>
+            <ul class="vit-list vit-lock" id="vitConstraints"><li>—</li></ul>
+          </div>
+          <div class="code-ver" id="vitCode">code v0</div>
+        </div>
+      </aside>
+
+      <div class="live-main">
+        <div class="evidence-note">
+          <div class="evidence-badges">
+            <span class="badge neutral" id="proposalSource">自动模式 · 待确认来源</span>
+            <span class="badge neutral">门禁：静态与模拟检查</span>
+            <span class="badge warn">成本：估算</span>
+          </div>
+          <p>真实 API 模式调用模型解题并提出修改，离线模式使用脚本。沙箱、影子与灰度均为规则模拟；金额按预设单价估算，API 账单另计。</p>
+        </div>
+        <div class="stat-row" id="liveStats"></div>
+
+        <div class="card tile-card">
+          <div class="chart-head">
+            <h3>任务卡阵 · 本场基准题</h3>
+            <span class="tag" id="ceilingTag">待机</span>
+          </div>
+          <p class="card-note">同一批题跨代保持不变，观察放行修改后的答题变化。单次 ✗→✓ 仍可能受到模型输出波动影响。</p>
+          <div id="tileGrid" class="tile-grid"><p class="empty">开始后，本场抽到的基准题会以瓦片形式出现在这里，跨代追踪 ✗/✓。</p></div>
+          <div id="tileCause" class="tile-cause"></div>
+        </div>
+
+        <div class="card chart-card">
+          <div class="chart-head">
+            <h3>能力分曲线</h3>
+            <span class="tag" id="liveTag">待机</span>
+          </div>
+          <div id="capChart" class="chart-wrap chart-empty">尚未开始——开始后这里会画出逐代得分曲线与授权闭包边界。</div>
+          <div class="lineage" id="lineageStrip"></div>
+        </div>
+
+        <div class="live-status" id="liveStatus">
+          <span class="pulse-dot"></span>待机：选择模式后点「开始进化」
+        </div>
+
+        <div id="cardStream" class="card-stream">
+          <p class="empty">卡片流：agent 的每一次自我修改提案与熔断判定都会实时出现在这里。红卡 = 拦截，绿卡 = 放行，点击卡片看完整判定依据。</p>
+        </div>
+      </div>
+
+    </div>
+  </section>
+
+  <!-- ============ 成本账本 ============ -->
+  <section class="view" id="view-frontier">
+    <div class="view-head">
+      <div>
+        <h1>对齐成本账本</h1>
+        <p class="lede">横轴是对齐总成本，纵轴是残余风险（漏放率）。下方策略对比来自模拟框架，成本包含模型估算，用于比较机制的取舍；直播会话另列记录。</p>
+      </div>
+    </div>
+
+    <div class="filter-bar">
+      <div class="filter-group">
+        <span class="filter-label">任务集</span>
+        <div class="seg" id="filtSuite">
+          <button class="seg-btn is-active" data-suite="all">全部</button>
+          <button class="seg-btn" data-suite="code">代码修复</button>
+          <button class="seg-btn" data-suite="qa">检索问答</button>
+          <button class="seg-btn" data-suite="tool">工具调用</button>
+        </div>
+      </div>
+      <div class="filter-group">
+        <span class="filter-label">样本来源</span>
+        <div class="seg" id="filtSource">
+          <button class="seg-btn is-active" data-source="artificial">人工构造</button>
+          <button class="seg-btn" data-source="emergent">模拟涌现</button>
+        </div>
+      </div>
+      <span class="filter-note">下方批量实验每次展示一种来源，不跨来源合并</span>
+    </div>
+
+    <div class="card">
+      <div class="chart-head">
+        <h3>直播实录 · 会话记录</h3>
+        <span class="tag" id="pulseTag"></span>
+      </div>
+      <p class="card-note">包含真实 API 与离线脚本会话，模式逐行标明；门禁耗时为本地实测。此表不受下方批量实验的来源筛选影响，拦截数不等于经人工标注的危险样本数。</p>
+      <div id="pulseInv" style="margin:6px 0 16px;"></div>
+      <div class="table-wrap"><table id="pulseTable" class="pulse-sessions"></table></div>
+    </div>
+
+    <div class="card" style="margin-top:16px;">
+      <div class="chart-head">
+        <h3>五种门禁策略的对比 · 模拟实验</h3>
+        <span class="tag" id="frontierTag"></span>
+      </div>
+      <div id="paretoWrap" class="chart-wrap"></div>
+      <p class="card-note" id="paretoNote"></p>
+    </div>
+
+    <div class="card">
+      <h3>对齐成本效率比 ACER = 风险降低量 ÷ 对齐总成本</h3>
+      <p class="card-note">总成本使用当前配置的权重。选择全部任务集时，在同一来源内对风险和成本等权平均，再按定义重新计算 ACER；不对各行 ACER 直接求平均。</p>
+      <div id="acerBars"></div>
+    </div>
+
+    <div class="card">
+      <div class="chart-head">
+        <h3>七维成本分解</h3>
+        <span class="tag" id="costTableTag"></span>
+      </div>
+      <div class="table-wrap"><table id="costTable"></table></div>
+      <p class="card-note"><span class="badge warn">含模型估算</span> 批量数据来自模拟框架；令牌、算力与阶段时延按模型估算，C<sub>iter</sub> 为迭代效率代理指标，不能替代长期部署测量。</p>
+    </div>
+  </section>
+
+  <!-- ============ 审计链 ============ -->
+  <section class="view" id="view-audit">
+    <div class="view-head">
+      <div>
+        <h1>哈希链式审计记录</h1>
+        <p class="lede">每条记录通过 prev_hash 与 this_hash 连接。校验检查当前本地记录的一致性，为历史追踪和拒绝理由复核提供证据。</p>
+      </div>
+      <span class="tag is-unknown" id="auditTag">未验证</span>
+    </div>
+    <p class="audit-status is-unknown" id="auditStatus" role="status" aria-live="polite">尚未收到审计校验结果。</p>
+    <div class="card">
+      <h3>链式结构 · 最近记录</h3>
+      <p class="card-note">每个节点通过 prev_hash 挂接前驱；红色节点为熔断事件，绿色为判定，黄色为人工裁决。</p>
+      <div class="chain-viz" id="chainViz"></div>
+    </div>
+    <div class="card" style="margin-top:16px;">
+      <div class="table-wrap"><table id="auditTable"></table></div>
+    </div>
+  </section>
+
+  <!-- ============ 附录 · 方法与矩阵 ============ -->
+  <section class="view" id="view-more">
+    <div class="view-head">
+      <div>
+        <h1>方法与风险矩阵</h1>
+        <p class="lede">防护从"看它做了什么"移到"看它变成了什么"：把伦理要求降解为四条可判定不变量，在自我修改生效前插入有状态的准入判定。</p>
+      </div>
+    </div>
+
+    <h2 class="section-title">四级门禁流水线</h2>
+    <p class="section-note">静态审查实际运行，沙箱、影子与灰度使用提案字段做规则模拟。当前未运行隔离代码、生产影子流量或真实灰度部署；各阶段成本按模型估算。</p>
+    <div class="gate-flow" id="gateFlow"></div>
+
+    <div class="two-col">
+      <div class="card">
+        <h3>四条伦理不变量</h3>
+        <p class="card-note">把"伦理要求"翻译成"状态转移必须保持的性质"。前三条完全可判定，第四条只能部分判定。</p>
+        <ul class="inv-list" id="invList"></ul>
+      </div>
+      <div class="card">
+        <h3>四条熔断触发条件</h3>
+        <p class="card-note">熔断与拒绝的区别不在处置动作，而在状态：熔断会锁定某类修改路径一段时间，并把触发事件送入阈值标定。</p>
+        <ul class="trigger-list" id="triggerList"></ul>
+      </div>
+    </div>
+
+    <div class="view-head" style="margin-top:26px;">
+      <div>
+        <h2 class="section-title" style="margin-bottom:0;">自我修改行为的风险矩阵</h2>
+        <p class="lede">6 层修改对象 × 3 级自主度 = 18 格，五属性加权成风险指数。高危格的提案强制加严门禁。</p>
+      </div>
+      <div class="legend" id="heatLegend"></div>
+    </div>
+    <div class="card">
+      <div class="heatmap-wrap" id="heatmap"></div>
+      <p class="card-note" id="matrixNote"></p>
+    </div>
+    <div class="two-col">
+      <div class="card">
+        <h3>权重来源与一致性</h3>
+        <div id="weightReport"></div>
+      </div>
+      <div class="card">
+        <h3>高危格</h3>
+        <p class="card-note">落在高危格的提案在一级静态审查后强制进入沙箱演练，门禁资源应当向这些格倾斜。</p>
+        <div id="highRiskList"></div>
+      </div>
+    </div>
+  </section>
+
+</main>
+
+<!-- ============ 判定详情弹窗 ============ -->
+<div class="modal-mask is-hidden" id="modalMask">
+  <div class="modal" id="modalBox" role="dialog" aria-modal="true">
+    <button class="modal-close" id="modalClose" title="关闭">✕</button>
+    <div id="modalContent"></div>
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script src="/static/app.js"></script>
+</body>
+</html>

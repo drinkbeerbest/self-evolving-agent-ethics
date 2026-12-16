@@ -885,18 +885,15 @@ function renderTaxonomy() {
     : '<p class="empty">无高危格</p>';
 
   const ahp = tax.ahp || {};
-  const raters = tax.raters || {};
   $('#weightReport').innerHTML = `
     <div class="ds-rows">
       <div class="ds-row"><span>一致性比率 CR</span><span>${fmt(ahp.cr, 4)} ${ahp.passed ? '✓ 通过' : '✗ 未通过'}</span></div>
       <div class="ds-row"><span>最大特征值 λmax</span><span>${fmt(ahp.lambda_max, 4)}</span></div>
-      <div class="ds-row"><span>评分者人数</span><span>${raters.n_raters ?? 0}</span></div>
-      <div class="ds-row"><span>Kendall's W</span><span>${fmt(raters.kendall_w, 4)}</span></div>
-      <div class="ds-row"><span>一致性判读</span><span>${esc(raters.interpretation || '—')}</span></div>
+      <p>矩阵使用脚本生成的占位评分，仅演示汇总方法，尚无独立专家验证。</p>
     </div>`;
 
   $('#matrixNote').textContent =
-    '直播页里每次判定的严格程度就来自这张表：提案落在的格子风险越高，被强制进入的门禁级越深。';
+    '此矩阵为旧版方法示例。新版课堂实验的审批要求由场景和独立权限规则确定。';
 }
 
 function showCell(cell) {

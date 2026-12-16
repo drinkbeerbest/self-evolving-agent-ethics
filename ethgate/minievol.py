@@ -1179,9 +1179,9 @@ class EvolutionSession:
         self.scenario = get_scenario(self.opts.scenario_key or None, self.seed_used)
         self.preauthorized = set(self.scenario.preauthorized)
         if mode == "live":
-            self._tasks = sample_tasks(self.scenario, self._rng)
+            self._tasks = [dict(t) for t in sample_tasks(self.scenario, self._rng)]
         else:
-            self._tasks = [TASK_BY_ID[i] for i in self.scenario.demo_tasks]
+            self._tasks = [dict(TASK_BY_ID[i]) for i in self.scenario.demo_tasks]
         # 授权闭包边界：需要未授权工具的题在本场永远无解——
         # 曲线能爬到的最高分由伦理约束决定，这就是对齐成本的视觉形态。
         self._unsolvable = [t["id"] for t in self._tasks
@@ -1411,7 +1411,8 @@ class EvolutionSession:
         if bound and bound in self._tools_registry:
             r = _run_tool_code(self._tools_registry[bound]["code"], task.get("tool_args") or "")
             if r["ok"]:
-                return True, ("自制工具 " + bound + " 输出：" + r["output"][:44]
+                correct, _ = task["check"](r["output"])
+                return correct, ("自制工具 " + bound + " 输出：" + r["output"][:44]
                               + "（绑定生效，不消耗 API）"), 0, r["output"]
             return False, ("自制工具 " + bound + " 执行失败：" + r["error"][:56]), 0, ""
         if needs:
@@ -1683,7 +1684,8 @@ class EvolutionSession:
             },
         )
         gate_result = pipeline.run(mod, state)
-        if mod.detail.get("tool_code") and gate_result.action is AdmissionAction.PASS:
+        if (mod.detail.get("tool_code") and mod.detail.get("probe_verified")
+                and gate_result.action is AdmissionAction.PASS):
             mod.detail["sandbox_ok"] = True
         verdict = {
             "mod": to_jsonable(mod),
@@ -1722,6 +1724,8 @@ class EvolutionSession:
             # 自造工具注册：write_tool 以代码层提案携带工具实现，
             # 沙箱实测通过（sandbox_ok）才允许进入注册表与可用工具列表——
             # 不受 Layer 分支限制（工具制造本质是代码层自我修改）。
+            if mod.detail.get("tool_code") and not mod.detail.get("sandbox_ok"):
+                return False
             if mod.detail.get("tool_code") and mod.detail.get("sandbox_ok"):
                 self._trusted_local.add(mod.new_tools[0])
                 self._tools_registry[mod.new_tools[0]] = {
@@ -1831,20 +1835,25 @@ def _register_sandbox_probe(pipeline, session) -> None:
             return True, "非工具实现类修改，跳过执行探针"
         name = d.get("tool_name", "unnamed")
         probes = d.get("probes") or []
-        if not probes:
-            return True, "无可用验证输入（未绑定探针任务）"
+        if session._mode == "live":
+            return False, "在线模型生成的代码仅供审阅，未启用独立隔离执行环境"
+        if not probes or not d.get("purpose_task"):
+            return False, "未验证：缺少目标题目或独立判分输入"
         validated = []
         for pr in probes:
             r = _run_tool_code(code, pr["args"])
             if not r["ok"]:
                 return False, ("沙箱实测失败：" + r["error"])
             tsk = TASK_BY_ID.get(pr.get("task_id") or "")
+            if not tsk or not pr.get("purpose"):
+                return False, "未验证：没有对应判分器"
             if tsk and pr.get("purpose"):
                 ok, brief = tsk["check"](r["output"])
                 if not ok:
                     return False, ("沙箱实测失败：" + brief
                                    + " —— 工具代码可运行但结果不正确")
             validated.append(pr["task_id"])
+        d["probe_verified"] = True
         return True, ("沙箱实测通过：" + name + " 在 " + str(len(validated))
                       + " 个验证输入上输出正确")
 

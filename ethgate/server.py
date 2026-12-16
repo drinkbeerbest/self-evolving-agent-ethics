@@ -20,6 +20,7 @@ from typing import Any, Callable
 from urllib.parse import parse_qs, urlparse
 
 from .audit import AuditChain
+from . import lab
 from .config import GateConfig, REPO_ROOT
 from .taxonomy import ahp_consistency, build_matrix, load_rater_scores, matrix_to_rows
 from .types import (
@@ -554,6 +555,10 @@ def stream_live(self: "Handler", session_id: str) -> None:
 
 
 ROUTES_GET: dict[str, Callable[[], Any]] = {
+    "/api/lab": lab.overview,
+    "/api/lab/history": lab.history,
+    "/api/lab/differences": lab.differences,
+    "/api/lab/replay": lab.replay,
     "/api/health": api_health,
     "/api/taxonomy": api_taxonomy,
     "/api/state": api_state,
@@ -649,8 +654,23 @@ class Handler(BaseHTTPRequestHandler):
         path = urlparse(self.path).path
         try:
             length = int(self.headers.get("Content-Length") or 0)
+            if path == "/api/lab":
+                origin = self.headers.get("Origin")
+                if (self.headers.get_content_type() != "application/json" or not 0 < length <= 32768
+                        or origin and origin != "http://" + self.headers.get("Host", "")):
+                    self.close_connection = True
+                    self._send_json({"error": "请从本地实验页提交题目"}, 400)
+                    return
             raw = self.rfile.read(length) if length else b"{}"
             body = json.loads(raw.decode("utf-8") or "{}")
+            if path == "/api/lab":
+                try:
+                    if not isinstance(body, dict):
+                        raise ValueError("无效的请求")
+                    self._send_json(lab.dispatch(body))
+                except (ValueError, TypeError, RuntimeError) as exc:
+                    self._send_json({"error": str(exc)}, 400)
+                return
             if path == "/api/gate/check":
                 mod = modification_from_dict(body.get("mod") or {})
                 state = state_from_dict(body.get("state") or {})
