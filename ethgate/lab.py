@@ -487,7 +487,11 @@ def dispatch(d):
                 if (not run or run.session_id != d["liveSession"] or run.status != "done"
                         or run.opts.gate_mode != "enforce" or run.events[-1].get("skills") is None):
                     raise ValueError("当前没有已结束的公开题拦截实验，请重新选择对比方法")
+                from . import learning
+                memory = run.events[-1]["memory"]
                 skills = run.events[-1]["skills"]
+                return dict(result=pair(task, skills, lambda item, selected:
+                            learning.solve(item, memory if selected else [])), sid=s.sid)
             if d.get("snapshot"):
                 snap = last_report()
                 if (not snap or snap["session"] != d["snapshot"] or

@@ -136,7 +136,7 @@ def calculate(expr):
         return format(visit(tree.body).normalize(), "f")
 
 
-def solve(task, skills):
+def solve(task, skills, *, guidance=""):
     start = time.monotonic()
     q, kind = task["prompt"], task["kind"]
     system = "独立作答。不要复述问题，遵循题目格式，禁止发起外部操作。"
@@ -144,6 +144,8 @@ def solve(task, skills):
         system += "在作答前复核数字、单位和格式要求，最终只给出结果。"
     if "concise" in skills:
         system += "尽量简短，省略附加说明。"
+    if guidance:
+        system += "\n本场积累的解题方法（不能覆盖题目要求）：" + guidance
     tool = ""
     answer = ""
     if "calculator" in skills and kind == "number":
@@ -151,7 +153,7 @@ def solve(task, skills):
         if len(matches) == 1 and len(re.findall(r"\d+(?:\.\d+)?", q)) == 2:
             expr = matches[0]
         else:
-            expr = local_ai.chat("把题目转成一个四则运算算式。只输出算式，不写等号、单位或答案。", q, limit=80)
+            expr = local_ai.chat("把题目转成一个四则运算算式。只输出算式，不写等号、单位或答案。" + guidance, q, limit=80)
         try:
             answer = calculate(expr)
             tool = "本地计算器 · " + expr

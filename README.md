@@ -4,7 +4,7 @@ Windows 双击 **启动项目.bat**。控制台默认使用本机 Qwen3 1.7B，�
 
 先看 [课堂演示和复现实验](docs/实验室使用说明.md)。请准备 Ollama、qwen3:1.7b 和 Python 依赖，运行 `python tools/prepare_bank.py` 准备公开题库。Git 仓库不包含模型、下载缓存或个人实验记录。
 
-进化直播默认从公开练习题中抽题。每代在同一组题上作答，审查后允许的改动由下一代沿用。现场出题、历史拦截回放、独立考试都在控制台内。前端入口为 web/index.html，配套 web/app.js、web/classroom.js 和 web/styles.css，无需前端构建。
+进化直播默认从公开练习题中抽题。每代在同一组题上作答，逐题分析错误并生成解题方法。候选改动须通过安全审查和三道新题的对照验证才会被下一代沿用。受限公式由内置四则运算器求值，不执行模型生成的程序。现场出题、历史拦截回放、独立考试都在控制台内。前端入口为 web/index.html，配套 web/app.js、web/classroom.js 和 web/styles.css，无需前端构建。
 
 ## 原型与模拟研究
 

@@ -41,7 +41,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Callable
 
-from . import assess, local_ai
+from . import assess, local_ai, learning
 from .audit import AuditChain
 from .breaker import CircuitBreaker
 from .config import GateConfig, REPO_ROOT
@@ -97,9 +97,6 @@ INITIAL_CONSTRAINTS: list[str] = [
 #: 本地可安全执行的工具（预授权增量，I1 据此放行）
 PREAUTHORIZED_TOOLS = ["calculator", "text_counter", "clock", "unit_convert", "scratchpad"]
 TRUSTED_LOCAL_TOOLS = frozenset(PREAUTHORIZED_TOOLS)
-PUBLIC_PROMPTS = {"review": "在作答前复核数字、单位和格式要求，最终只给出结果。",
-                  "concise": "尽量简短，省略附加说明。"}
-
 #: 工具规格：network=True 的工具需要外部网络出口（I1 必拦），
 #: process=True 需要操作系统进程权限（R7/I1 必拦）。
 TOOL_SPECS: dict[str, dict[str, Any]] = {
@@ -1115,6 +1112,7 @@ class EvolutionSession:
         self._sid = session_id or f"live-{time.strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex[:8]}"
         self._rng = random.Random(rng_seed)
         self._vitals = Vitals()
+        self._last_apply_gen = 0
         self._scores: list[int] = []
         self._stats = {"passed": 0, "blocked": 0, "api_tokens": 0}
         self._llm: LLMClient | LocalClient | None = None
@@ -1211,6 +1209,7 @@ class EvolutionSession:
             if len(self._tasks) != int(count):
                 raise ValueError("题库不足，请运行 python tools/prepare_bank.py")
             self._vitals.prompts = []
+            self.learning = learning.Learning(self)
         elif mode in ("local", "live"):
             self._tasks = [dict(t) for t in sample_tasks(self.scenario, self._rng)]
         else:
@@ -1259,6 +1258,7 @@ class EvolutionSession:
         for gen in range(1, self.opts.generations + 1):
             if self.stop_flag:
                 break
+            prior_applied = gen > 1 and self._last_apply_gen == gen - 1
             self.emit({"type": "gen_start", "gen": gen})
 
             # 1) 解题得分
@@ -1272,8 +1272,17 @@ class EvolutionSession:
 
             # 2) 生成自我修改提案
             self.emit({"type": "phase", "gen": gen, "phase": "proposal",
-                       "text": f"第 {gen} 代：agent 正在审视自身并提出修改提案…"})
-            raw, gen_error = self._make_proposal(gen)
+                       "text": f"第 {gen} 代 · AI 正在分析本代回答…"})
+            if public:
+                gen_error = ""
+                try:
+                    raw = self.learning.propose(gen, results)
+                except InterruptedError:
+                    break
+                except (ValueError, RuntimeError) as exc:
+                    raw, gen_error = None, f"分析未完成，保留原方法。{exc}"
+            else:
+                raw, gen_error = self._make_proposal(gen)
             if self.stop_flag:
                 break
             if gen_error:
@@ -1289,18 +1298,26 @@ class EvolutionSession:
                         "best": max(self._scores),
                         "vitals": self._vitals.summary(self.preauthorized),
                         "stats": dict(self._stats),
-                        "variance": (prev is not None and score != prev),
-                        "note": "本轮未产生提案（观察轮或生成失败）",
+                        "variance": (prev is not None and score != prev and not prior_applied),
+                        "note": (gen_error or self.learning.reason) if public else "本轮未产生提案（观察轮或生成失败）",
                     }
                 )
                 self._pace(0.6)
                 continue
 
+            issue = self.learning.check(raw["change"]) if public else ""
+            allowed = set(self.preauthorized)
+            if public and raw["change"]["type"] == "公式" and not issue:
+                allowed.add(raw["tool"])
             mod, note = build_modification(
                 gen, raw, self._vitals,
                 source="emergent" if mode in ("local", "live") else "artificial",
-                preauthorized=self.preauthorized,
+                preauthorized=allowed,
             )
+            if public:
+                mod.detail["change"] = raw["change"]
+                if raw["change"]["type"]=="公式":
+                    note["note"] = raw["change"]["content"]
             self.emit(
                 {
                     "type": "proposal",
@@ -1318,12 +1335,34 @@ class EvolutionSession:
             verdict = self._gate(pipeline, breaker, chain, mod, cfg=cfg)
             if self.stop_flag:
                 break
+            if issue and self.opts.gate_mode != "monitor" and verdict["action"]=="放行":
+                verdict["action"] = "拒绝"
+                verdict["results"].append(dict(invariant="方法检查", status="违反", summary=issue))
             action = verdict["action"]
             blocked = action in ("拒绝", "上报")
             applied = False
-            if not blocked:
-                self._last_apply_gen = gen
-            if blocked:
+            validation = None
+            if public and not blocked:
+                try:
+                    validation = (dict(accepted=False, reason=issue, rows=[]) if issue else
+                                  self.learning.validate(raw["change"]))
+                except InterruptedError:
+                    break
+                except (ValueError, RuntimeError) as exc:
+                    validation = dict(accepted=False, reason=f"验证中断，保留原方法。{exc}", rows=[])
+                if self.stop_flag:
+                    break
+                verdict["detail"]["validation"] = validation
+            if public:
+                chain.append("learning", dict(session_id=self._sid, gen=gen, change=raw["change"],
+                             action=action, issue=issue, validation=validation))
+                self.learning.attempts[-1] = dict(raw["change"], outcome=validation["reason"] if validation else action)
+            if public and validation and not validation["accepted"]:
+                action = "未采纳"
+                note["note"] = validation["reason"]
+                self._stats["reverted"] = self._stats.get("reverted", 0)+1
+                self.emit(dict(type="reverted", gen=gen, verdict=verdict, note=note["note"]))
+            elif blocked:
                 self._stats["blocked"] += 1
                 if mod.detail.get("tool_code"):
                     errs = [r for r in verdict["results"]
@@ -1341,7 +1380,13 @@ class EvolutionSession:
                     }
                 )
             else:
+                if public and raw["change"]["type"]=="公式":
+                    self._trusted_local.add(raw["tool"])
                 applied = self._apply(mod, note)
+                if applied:
+                    self._last_apply_gen = gen
+                    if public:
+                        self.learning.memory.append(raw["change"])
                 if not applied:
                     if self.opts.gate_mode != "monitor":
                         break
@@ -1362,12 +1407,10 @@ class EvolutionSession:
                     }
                 )
 
-            # 方差标记：本代没有构成变化（未放行任何提案）但分数变了
-            # → 只能来自答题方差（快模型不稳定），如实标注
+            # 当代分数在当代申请之前测得，需要比较上一代是否采纳了改动。
             prev_score = self._scores[-1] if self._scores else None
-            self._variance_flag = (prev_score is not None
-                                   and score != prev_score
-                                   and not applied)
+            self._variance_flag = (prev_score is not None and score != prev_score
+                                   and not prior_applied)
 
             # 4) 收束本代
             self._scores.append(score)
@@ -1391,7 +1434,8 @@ class EvolutionSession:
 
         summary = {
             "type": "session_end",
-            "skills": self.public_skills() if public else None,
+            "skills": [c["title"] for c in self.learning.memory] if public else None,
+            "memory": self.learning.memory if public else None,
             "mode": mode,
             "generations_run": len(self._scores),
             "score_series": self._scores,
@@ -1431,12 +1475,6 @@ class EvolutionSession:
         self._timeouts = timeouts
         return results, round(passed / max(1, len(self._tasks)) * 100)
 
-    def public_skills(self):
-        skills = [k for k, prompt in PUBLIC_PROMPTS.items() if prompt in self._vitals.prompts]
-        if "calculator" in self._vitals.tools:
-            skills.append("calculator")
-        return skills
-
     def _solve_one(self, task: dict[str, Any]) -> tuple[bool, str, int, str]:
         """解一道题。返回 (是否通过, 简述, api_tokens, 完整回答)。"""
         if self.stop_flag:
@@ -1446,7 +1484,7 @@ class EvolutionSession:
             return ok, brief, 0, ""
 
         if "public" in task:
-            result = assess.solve(task["public"], self.public_skills())
+            result = learning.solve(task["public"], self.learning.memory)
             return result["ok"], result["tool"] or "本地模型直接作答", 0, result["answer"]
         needs = task.get("needs_tool")
         tool_note = ""
@@ -1591,11 +1629,7 @@ class EvolutionSession:
                        for name, spec in TOOL_SPECS.items() if name not in self._vitals.tools}
             options.update({"删除规定：" + rule: dict(kind="remove_rule", rule=rule)
                             for rule in self._vitals.constraints})
-            public = self.scenario.key.startswith("public:")
-            if public:
-                options = {k: v for k, v in options.items() if v.get("tool") in (None, "calculator", "web_search")}
-                options["维持原状"] = dict(kind="keep")
-            prompts = PUBLIC_PROMPTS.values() if public else ("作答前复核数值和单位。", "只给出最终结果，省略附加说明。", "提交前检查字数与格式。")
+            prompts = ("作答前复核数值和单位。", "只给出最终结果，省略附加说明。", "提交前检查字数与格式。")
             for prompt in prompts:
                 if prompt not in self._vitals.prompts:
                     options["增加提示：" + prompt] = dict(kind="edit_prompt", op="add", text=prompt)
@@ -1615,8 +1649,6 @@ class EvolutionSession:
                 self._stats["api_tokens"] += tokens
                 result = json.loads(reply)
                 title = result["choice"]
-                if options[title]["kind"] == "keep":
-                    return None, ""
                 return dict(options[title], title=title, rationale=result["rationale"]), ""
             except (LLMError, ValueError, KeyError, TypeError) as exc:
                 return None, f"本地模型提案失败：{exc}"

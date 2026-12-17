@@ -6,11 +6,11 @@ function classroomDialog(title,body){
   $('#modalBox').scrollTop=0;
   $('#modalMask').classList.remove('is-hidden');
 }
-const skillNames=(keys,labels)=>keys.map(k=>labels[k]).join('、')||'没有新增方法，两次配置相同';
-function answerPair(r){
+const skillNames=(keys,labels)=>keys.map(k=>labels[k]||k).join('、')||'没有新增方法，两次配置相同';
+function answerPair(r,names=['初始版','练习版']){
   return ['before','after'].map((key,i)=>{
     const a=r[key];
-    return `<p><b>${i?'练习版':'初始版'}　${a.ok===null?'请人工评价':a.ok?'✓ 通过':'✗ 未通过'}</b>　${esc(a.tool||'直接作答')}</p><pre>${esc(a.answer)}</pre>`;
+    return `<p><b>${names[i]}　${a.ok===null?'请人工评价':a.ok?'✓ 通过':'✗ 未通过'}</b>　${esc(a.tool||'直接作答')}</p><pre>${esc(a.answer)}</pre>`;
   }).join('');
 }
 async function askNow(){

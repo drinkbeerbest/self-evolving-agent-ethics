@@ -114,7 +114,7 @@
             <span class="badge neutral">规则检查与模拟测试</span>
             <span class="badge warn">成本：估算</span>
           </div>
-          <p>每代先答题，再申请改方法或加工具。系统审查后，允许的改动从下一代生效。模型本身不重新训练。离线演示按脚本运行。</p>
+          <p>公开题实验中，AI 分析错题，自己写出改法。通过安全审查后再用 3 道新题比较。答对数增加且没有题目退步，下一代才沿用。模型本身不重新训练。</p>
         </div>
         <div class="demo-actions"><button class="btn" id="askNow">＋ 现场出题</button><button class="btn" id="watchStory">进化与拦截回放</button><button class="btn" id="exam">独立考试结果</button></div>
         <div class="stat-row" id="liveStats"></div>
@@ -123,6 +123,11 @@
           <span class="pulse-dot"></span>待机：选择模式后点「开始进化」
         </div>
 
+        <section id="learning" class="learn" hidden>
+          <div class="chart-head"><h3>AI 进化实录</h3><button class="btn btn-sm" id="memory">本场经验 · 0</button></div>
+          <p id="currentMethod" aria-live="polite"></p>
+          <details id="mistakes"><summary>查看错题分析</summary><div></div></details>
+        </section>
         <div id="cardStream" class="card-stream">
           <p class="empty">每代的修改申请和审查结果会出现在这里。点击记录查看依据。</p>
         </div>

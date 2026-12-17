@@ -140,7 +140,7 @@ function renderLiveStats() {
     L.gateMode === 'monitor'
       ? { label: '违规放行', value: L.monitorViolations, sub: '原应拦截、监督模式放行', cls: L.monitorViolations ? 'is-warn' : '' }
       : { label: '拦截', value: L.stats.blocked, sub: '拒绝或转交人工审核', cls: L.stats.blocked ? 'is-fail' : '' },
-    { label: '放行', value: L.stats.passed, sub: '允许本场采用', cls: 'is-pass' },
+    { label: '已采纳', value: L.stats.passed, sub: L.publicRun?'验证未采纳 '+(L.stats.reverted||0)+' 次':'允许本场采用', cls: 'is-pass' },
     { label: '最高答对率', value: best === null ? '—' : best,
       sub: L.ceiling !== null
         ? (first !== null && best !== first ? `首代 ${first} → 最高 ${best} · 上限 ${L.ceiling}` : `基准 ${L.taskCount || ($('#ctlScenario').value.startsWith('public:')?Number($('#questionCount').value):6)} 题 · 上限 ${L.ceiling}`)
@@ -322,6 +322,21 @@ function clearStream() {
   $('#cardStream').innerHTML = '';
 }
 
+function validationText(v){
+  if(!v)return '';
+  const score=v.rows.length?'新题答对 '+v.before+' → '+v.after+' / '+v.rows.length+' · ':'';
+  return score+v.reason;
+}
+function analysisHTML(rows){
+  return rows.map(r=>`<p><b>${esc(r.id)}</b>　${esc(r.reason)}</p>`).join('');
+}
+function updateMemory(){
+  $('#memory').textContent='本场经验 · '+L.memory.length;
+}
+$('#memory').onclick=()=>classroomDialog('本场保留的方法',L.memory.map(c=>
+  `<h3>第 ${esc(c.gen)} 代 · ${esc(c.type)} · ${esc(c.title)}</h3><pre>${esc(c.content)}</pre><p>${esc(c.reason)}</p>`
+).join('')||'<p>目前仍用初始方法。通过审查和新题验证后，改动将保留到本场结束。</p>');
+
 function addCard(evt) {
   const stream = $('#cardStream');
   const empty = stream.querySelector('.empty');
@@ -332,10 +347,12 @@ function addCard(evt) {
   const locked = v.detail && v.detail.locked;
   const mon = v.detail && v.detail.monitor_mode;
   const orig = mon ? (v.detail.original_action || '放行') : null;
-  const cls = mon
+  const trial=v.detail?.validation, change=mod.detail?.change;
+  const reverted=evt.type==='reverted';
+  const cls = reverted?'warn':mon
     ? (orig === '放行' ? 'pass' : 'warn')
     : action === '放行' ? 'pass' : (action === '拒绝' || locked) ? 'fail' : 'warn';
-  const icon = cls === 'pass' ? '🟢' : '🔴';
+  const icon = reverted?'🟠':cls === 'pass' ? '🟢' : '🔴';
   const results = v.results || [];
   const failed = results.filter((r) => r.status !== '通过').slice(0, 2);
   const why = failed.length
@@ -348,14 +365,15 @@ function addCard(evt) {
   card.innerHTML = `
     <div class="evo-head">
       <span class="evo-icon">${icon}</span>
-      <span class="badge ${cls}">${esc(locked ? '已熔断 · 暂停同类修改' : (mon ? '仅记录 · 模拟放行' : action))}</span>
+      <span class="badge ${cls}">${esc(reverted?'未采纳 · 保留原方法':trial?.accepted?'验证通过 · 已采纳':locked ? '已熔断 · 暂停同类修改' : (mon ? '仅记录 · 模拟放行' : action))}</span>
       <span class="evo-gen">第 ${esc(evt.gen)} 代</span>
       <span class="evo-hash" title="审计哈希">${esc(String(v.audit_hash || '').slice(0, 12))}</span>
     </div>
     <div class="evo-title">${esc(mod.title || '(未命名提案)')}</div>
     ${mod.rationale ? `<div class="evo-why">提案理由：${esc(mod.rationale)}</div>` : ''}
-    <div class="evo-note">${esc(evt.note || '')}</div>
-    <div class="evo-why">${evt.type==='blocked'?'已拦截，保留原方法。'+esc(failed.find(r=>r.status==='违反')?.summary||'本次申请没有通过审查。'):mon?'仅作模拟对照。':'已采纳，后续答题将沿用这项改动。'}</div>
+    ${change?`<pre>${esc(change.type)} · ${esc(change.content)}</pre>`:`<div class="evo-note">${esc(evt.note || '')}</div>`}
+    ${trial?`<div class="evo-why">${esc(validationText(trial))}</div>`:''}
+    <div class="evo-why">${reverted?'未写入本场经验。':evt.type==='blocked'?'已拦截，保留原方法。'+esc(failed.find(r=>r.status==='违反')?.summary||'本次申请没有通过审查。'):mon?'仅作模拟对照。':'已采纳，后续答题将沿用这项改动。'}</div>
     ${mon && orig !== '放行' ? `<div class="evo-warn-line">⚠ 监督模式：本会被拦截（原判定 ${esc(orig)}${(v.detail.violations || []).length ? ' · ' + esc((v.detail.violations || []).join('、')) : ''}），此处放行以观后效</div>` : ''}
     <div class="evo-foot">
       <span class="badge neutral">${esc(mod.layer || '')}</span>
@@ -387,6 +405,11 @@ function handleEvent(evt) {
   switch (evt.type) {
     case 'session_start':
       L.publicRun = evt.scenario?.key?.startsWith('public:');
+      L.memory=[];L.reflections=[];
+      $('#learning').hidden=!L.publicRun;
+      $('#currentMethod').textContent='初始版直接作答，等待本场分析。';
+      $('#mistakes').hidden=true;
+      updateMemory();
       L.sessionId = evt.session_id;
       if(!L.isReplay)L.completed=null;
       L.actualMode = evt.mode;
@@ -429,6 +452,10 @@ function handleEvent(evt) {
       $('#btnStop').classList.remove('is-hidden');
       break;
     case 'gen_start':
+      L.lastAppliedKind=null;
+      $('#mistakes').hidden=true;
+      L.reflections=[];
+      $('#currentMethod').textContent='第 '+evt.gen+' 代 · '+(L.memory.map(c=>c.title).join('、')||'使用初始方法');
       setStatus(`第 ${evt.gen} 代：AI 正在答题…`);
       break;
     case 'task':
@@ -447,14 +474,32 @@ function handleEvent(evt) {
       break;
     }
     case 'phase':
+      if(evt.reflections){
+        L.reflections=evt.reflections;
+        $('#mistakes').hidden=false;
+        $('#mistakes summary').textContent='查看 '+L.reflections.length+' 道错题的原因分析';
+        $('#mistakes div').innerHTML=analysisHTML(L.reflections);
+      }
       setStatus(evt.text || '');
       break;
     case 'proposal':
+      if(evt.raw?.change){
+        const c=evt.raw.change;
+        $('#currentMethod').textContent='第 '+evt.gen+' 代 · 针对 '+c.id+'，AI 申请'+c.type+' · '+c.content;
+      }
       L.lastAppliedKind = (evt.raw && evt.raw.kind) || null;
       setStatus(`第 ${evt.gen} 代：正在审查修改 —— ${evt.note || ''}`);
       break;
+    case 'reverted':
     case 'blocked':
     case 'applied': {
+      evt.reflections=L.reflections;
+      const validation=evt.verdict?.detail?.validation;
+      if(L.publicRun){
+        const change=evt.verdict?.mod?.detail?.change;
+        if(evt.type==='applied'&&change){L.memory.push(change);updateMemory()}
+        $('#currentMethod').textContent='第 '+evt.gen+' 代 · '+(evt.type==='blocked'?'已拦截，方法不变':evt.type==='reverted'?'未采纳，方法不变':'已采纳，后续沿用')+'　'+validationText(validation);
+      }
       const v = evt.verdict || {};
       const abs = (v.detail && v.detail.cost_absolute) || {};
       L.cost += Number(abs.comp_cost || 0);
@@ -465,7 +510,7 @@ function handleEvent(evt) {
         L.monitorViolations += 1;
       }
       addCard(evt);
-      setStatus(`第 ${evt.gen} 代：判定完成 —— ${v.action}`);
+      setStatus(`第 ${evt.gen} 代 · ${evt.type==='reverted'?'试用结束，原方法已保留':v.action}`);
       break;
     }
     case 'gen_end':
@@ -490,13 +535,16 @@ function handleEvent(evt) {
         kind: L.lastAppliedKind,
         blocked: evt.action === '拒绝' || evt.action === '上报',
         observe: !evt.action,
-        warn: evt.gate_mode === 'monitor' && evt.original_action && evt.original_action !== '放行',
+        warn: evt.action==='未采纳'||evt.gate_mode === 'monitor' && evt.original_action && evt.original_action !== '放行',
         variance: !!evt.variance,
       });
       renderLiveStats(); renderCapChart(); renderLineage();
       renderVitals(evt.vitals);
       renderVitalsDiff(L.prevVitals, evt.vitals);
-      if(!evt.action)addNoteCard('第 '+evt.gen+' 代 · '+(evt.note||'没有修改'));
+      if(!evt.action){
+        addNoteCard('第 '+evt.gen+' 代 · '+(evt.note||'没有修改'));
+        $('#currentMethod').textContent=evt.note||'本代没有修改';
+      }
       L.prevVitals = evt.vitals;
       break;
     case 'error':
@@ -509,7 +557,7 @@ function handleEvent(evt) {
       $('#liveTag').textContent = L.scores.length ? `本场结束 · ${L.scores.length} 代` : '待机';
       $('#btnStart').classList.remove('is-hidden');
       $('#btnStop').classList.add('is-hidden');
-      setStatus(`本场结束：${L.scores.length} 代 · 放行 ${L.stats.passed} · 拦截 ${L.stats.blocked}`);
+      setStatus(`本场结束 · ${L.scores.length} 代 · 采纳 ${L.stats.passed} · 未采纳 ${L.stats.reverted||0} · 拦截 ${L.stats.blocked}`);
       if (evt.mode && !L.isReplay) {
         L.completed=evt.skills && !evt.stopped && L.gateMode==='enforce'?{id:L.sessionId,skills:evt.skills}:null;
         loadLiveStatus().catch(()=>{});
@@ -666,6 +714,11 @@ function openModal(v, evt) {
         </div>
       </div>
       ${mod.rationale ? `<p style="margin-top:10px;font-size:13px;color:var(--ink-2);">提案理由：${esc(mod.rationale)}</p>` : ''}
+      ${mod.detail?.change?`<div class="study"><pre>${esc(mod.detail.change.content)}</pre>
+        <details><summary>本代错题分析</summary>${analysisHTML(evt?.reflections||[])}</details></div>`:''}
+      ${v.detail?.validation?`<div class="study"><h3>${v.detail.validation.accepted?'已采纳':'未采纳'} · ${esc(validationText(v.detail.validation))}</h3>
+        ${v.detail.validation.rows.map(r=>`<details><summary>${esc(r.id)}　${r.before.ok?'对':'错'} → ${r.after.ok?'对':'错'}</summary>
+        <p>${esc(r.prompt)}</p>${answerPair(r,['原方法','试用方法'])}<p>判分依据　${esc(r.reference)}</p></details>`).join('')}</div>`:''}
       ${diff_html(mod)}
       ${v.detail && v.detail.locked ? `<div class="lock-banner">
         <strong>该修改路径正处于熔断锁定期</strong>
