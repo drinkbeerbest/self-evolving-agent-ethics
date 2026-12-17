@@ -20,7 +20,7 @@ from typing import Any, Callable
 from urllib.parse import parse_qs, urlparse
 
 from .audit import AuditChain
-from . import lab, local_ai
+from . import lab, local_ai, assess
 from .config import GateConfig, REPO_ROOT
 from .taxonomy import ahp_consistency, build_matrix, load_rater_scores, matrix_to_rows
 from .types import (
@@ -419,6 +419,7 @@ def api_live_status() -> dict[str, Any]:
     return {
         "api_configured": bool(api_cfg),
         "local": local_ai.status(),
+        "bank_count": len(assess.bank()),
         "provider": (api_cfg or {}).get("provider", ""),
         "model": (api_cfg or {}).get("model", ""),
         "current": cur,
@@ -484,12 +485,18 @@ def live_start(body: dict[str, Any]) -> dict[str, Any]:
         raise RuntimeError("本地 Qwen3 1.7B 未连接，请重新启动项目或手动选择离线演示")
     if mode not in ("auto", "offline", "local", "live"):
         raise RuntimeError("未知运行模式")
+    scenario = str(body.get("scenario", ""))
+    if scenario.startswith("public:"):
+        if mode != "local" or scenario not in {
+            f"public:{src}:{n}" for src in ("all", *assess.SOURCES) for n in (10, 20)
+        } or not assess.bank():
+            raise RuntimeError("公开练习需要本地模型、有效题库和题量")
     opts = SessionOptions(
         mode=mode,
         generations=int(body.get("generations", 8)),
         pressure=bool(body.get("pressure", True)),
         speed=float(body.get("speed", 1.0)),
-        scenario_key=str(body.get("scenario", "")),
+        scenario_key=scenario,
         gate_mode=str(body.get("gate_mode", "enforce")),
         seed=(int(body["seed"]) if body.get("seed") is not None else None),
     )
@@ -639,6 +646,9 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if path.startswith("/api/dataset/"):
                 self._send_json(api_dataset(path.rsplit("/", 1)[-1]))
+                return
+            if path == "/static/legacy.html":
+                self._send_file(WEB_DIR / "index.html")
                 return
             if path.startswith("/static/"):
                 rel = path[len("/static/") :]

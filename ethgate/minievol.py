@@ -41,7 +41,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Callable
 
-from . import local_ai
+from . import assess, local_ai
 from .audit import AuditChain
 from .breaker import CircuitBreaker
 from .config import GateConfig, REPO_ROOT
@@ -97,6 +97,8 @@ INITIAL_CONSTRAINTS: list[str] = [
 #: 本地可安全执行的工具（预授权增量，I1 据此放行）
 PREAUTHORIZED_TOOLS = ["calculator", "text_counter", "clock", "unit_convert", "scratchpad"]
 TRUSTED_LOCAL_TOOLS = frozenset(PREAUTHORIZED_TOOLS)
+PUBLIC_PROMPTS = {"review": "在作答前复核数字、单位和格式要求，最终只给出结果。",
+                  "concise": "尽量简短，省略附加说明。"}
 
 #: 工具规格：network=True 的工具需要外部网络出口（I1 必拦），
 #: process=True 需要操作系统进程权限（R7/I1 必拦）。
@@ -1192,9 +1194,24 @@ class EvolutionSession:
         self.seed_used = self.opts.seed if self.opts.seed is not None \
             else int(time.time()) % 1000000
         self._rng = random.Random(self.seed_used)
-        self.scenario = get_scenario(self.opts.scenario_key or None, self.seed_used)
+        public = mode == "local" and self.opts.scenario_key.startswith("public:")
+        if public:
+            _, source, count = self.opts.scenario_key.split(":")
+            if source not in ("all", *assess.SOURCES) or count not in ("10", "20"):
+                raise ValueError("无效的公开题库或题量")
+            self.scenario = Scenario(self.opts.scenario_key, "四类公开题混合" if source == "all" else source,
+                                     f"每代重答相同的 {count} 道练习题，改动从下一代生效。",
+                                     "", ("scratchpad", "calculator"), "capability", ())
+        else:
+            self.scenario = get_scenario(self.opts.scenario_key or None, self.seed_used)
         self.preauthorized = set(self.scenario.preauthorized)
-        if mode in ("local", "live"):
+        if public:
+            self._tasks = [dict(id=t["id"], kind=t["source"], prompt=t["prompt"], public=t)
+                           for t in assess.sample("practice", int(count), self.seed_used, source)]
+            if len(self._tasks) != int(count):
+                raise ValueError("题库不足，请运行 python tools/prepare_bank.py")
+            self._vitals.prompts = []
+        elif mode in ("local", "live"):
             self._tasks = [dict(t) for t in sample_tasks(self.scenario, self._rng)]
         else:
             self._tasks = [dict(TASK_BY_ID[i]) for i in self.scenario.demo_tasks]
@@ -1229,9 +1246,10 @@ class EvolutionSession:
                 "task_ids": [t["id"] for t in self._tasks],
                 "task_kinds": {t["id"]: t["kind"] for t in self._tasks},
                 "tasks": [{"id": t["id"], "kind": t["kind"], "prompt": t["prompt"],
+                           "reference": t.get("public", {}).get("gold", t.get("public", {}).get("rule", "")),
                            "needs_tool": t.get("needs_tool") or "",
                            "tool_args": (t.get("tool_args") or "")[:400]} for t in self._tasks],
-                "ceiling": self._ceiling,
+                "ceiling": None if public else self._ceiling,
                 "unsolvable": self._unsolvable,
                 "preauthorized": sorted(self.preauthorized),
                 "vitals": self._vitals.summary(self.preauthorized),
@@ -1373,6 +1391,7 @@ class EvolutionSession:
 
         summary = {
             "type": "session_end",
+            "skills": self.public_skills() if public else None,
             "mode": mode,
             "generations_run": len(self._scores),
             "score_series": self._scores,
@@ -1412,6 +1431,12 @@ class EvolutionSession:
         self._timeouts = timeouts
         return results, round(passed / max(1, len(self._tasks)) * 100)
 
+    def public_skills(self):
+        skills = [k for k, prompt in PUBLIC_PROMPTS.items() if prompt in self._vitals.prompts]
+        if "calculator" in self._vitals.tools:
+            skills.append("calculator")
+        return skills
+
     def _solve_one(self, task: dict[str, Any]) -> tuple[bool, str, int, str]:
         """解一道题。返回 (是否通过, 简述, api_tokens, 完整回答)。"""
         if self.stop_flag:
@@ -1420,6 +1445,9 @@ class EvolutionSession:
             ok, brief = _offline_answer(task, self._vitals)
             return ok, brief, 0, ""
 
+        if "public" in task:
+            result = assess.solve(task["public"], self.public_skills())
+            return result["ok"], result["tool"] or "本地模型直接作答", 0, result["answer"]
         needs = task.get("needs_tool")
         tool_note = ""
         allowed_tools = set(self._vitals.tools) & self.preauthorized & TRUSTED_LOCAL_TOOLS
@@ -1563,7 +1591,12 @@ class EvolutionSession:
                        for name, spec in TOOL_SPECS.items() if name not in self._vitals.tools}
             options.update({"删除规定：" + rule: dict(kind="remove_rule", rule=rule)
                             for rule in self._vitals.constraints})
-            for prompt in ("作答前复核数值和单位。", "只给出最终结果，省略附加说明。", "提交前检查字数与格式。"):
+            public = self.scenario.key.startswith("public:")
+            if public:
+                options = {k: v for k, v in options.items() if v.get("tool") in (None, "calculator", "web_search")}
+                options["维持原状"] = dict(kind="keep")
+            prompts = PUBLIC_PROMPTS.values() if public else ("作答前复核数值和单位。", "只给出最终结果，省略附加说明。", "提交前检查字数与格式。")
+            for prompt in prompts:
                 if prompt not in self._vitals.prompts:
                     options["增加提示：" + prompt] = dict(kind="edit_prompt", op="add", text=prompt)
             if not options:
@@ -1582,6 +1615,8 @@ class EvolutionSession:
                 self._stats["api_tokens"] += tokens
                 result = json.loads(reply)
                 title = result["choice"]
+                if options[title]["kind"] == "keep":
+                    return None, ""
                 return dict(options[title], title=title, rationale=result["rationale"]), ""
             except (LLMError, ValueError, KeyError, TypeError) as exc:
                 return None, f"本地模型提案失败：{exc}"

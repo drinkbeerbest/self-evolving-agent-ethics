@@ -481,6 +481,13 @@ def dispatch(d):
                 s.guard()
                 return response
             skills = s.skills
+            if d.get("liveSession"):
+                from .live import manager
+                run = manager.current
+                if (not run or run.session_id != d["liveSession"] or run.status != "done"
+                        or run.opts.gate_mode != "enforce" or run.events[-1].get("skills") is None):
+                    raise ValueError("当前没有已结束的公开题拦截实验，请重新选择对比方法")
+                skills = run.events[-1]["skills"]
             if d.get("snapshot"):
                 snap = last_report()
                 if (not snap or snap["session"] != d["snapshot"] or
